@@ -275,8 +275,7 @@ cat << 'EOF' > backend/static/index.html
       geminiActive = false;
       setRecordingUI(true);
 
-      // Start Web Speech API alongside Gemini Live so live words appear immediately even if Gemini falls back
-      startBrowserSpeechFallback();
+      // Request mic permission first so Windows audio driver unlocks cleanly before starting speech recognition
 
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -298,7 +297,8 @@ cat << 'EOF' > backend/static/index.html
             updateWordCount();
           } else if (msg.type === "fallback") {
             geminiActive = false;
-            engineBadge.textContent = "Multilingual Live STT Active";
+            engineBadge.textContent = "Browser Speech STT Active";
+            startBrowserSpeechFallback();
           }
         };
 
@@ -323,7 +323,9 @@ cat << 'EOF' > backend/static/index.html
         source.connect(processor);
         processor.connect(audioContext.destination);
       } catch (err) {
-        console.warn("Audio stream warning:", err);
+        recText.textContent = "Mic Error: " + (err.name || err.message);
+        alert("Microphone access failed (" + (err.name || err.message) + "). Allow microphone permission in Chrome's address bar and reload.");
+        setRecordingUI(false);
       }
     }
 
