@@ -1,6 +1,10 @@
 import os
+import io
+import wave
 import json
 import asyncio
+import tempfile
+import subprocess
 from typing import List, Optional
 from datetime import datetime
 
@@ -10,6 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
+import speech_recognition as sr
 
 from google import genai
 from google.genai import types
@@ -24,9 +29,8 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Procucev Multilingual Speech-to-Text API")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025").strip()
-if GEMINI_LIVE_MODEL == "gemini-3.8-live":
-    GEMINI_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+HAS_VALID_GEMINI_KEY = GEMINI_API_KEY.startswith("AIza")
+GEMINI_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
 GEMINI_STT_MODEL = "gemini-2.5-flash"
 
 
@@ -58,11 +62,35 @@ class TranscriptionOut(BaseModel):
 def health_check():
     return {
         "status": "ok",
-        "gemini_configured": bool(GEMINI_API_KEY),
-        "live_model": GEMINI_LIVE_MODEL,
-        "stt_model": GEMINI_STT_MODEL,
+        "gemini_configured": HAS_VALID_GEMINI_KEY,
+        "engine": "Gemini + Multilingual Fallback STT",
         "database": "connected",
     }
+
+
+def transcribe_with_sr(audio_bytes: bytes, language_mix: str) -> str:
+    with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as src_f:
+        src_f.write(audio_bytes)
+        src_path = src_f.name
+    wav_path = src_path + ".wav"
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", src_path, "-ar", "16000", "-ac", "1", wav_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        recognizer = sr.Recognizer()
+        with sr.AudioFile(wav_path) as source:
+            audio_data = recognizer.record(source)
+        lang_code = "en-IN" if "English (en" in language_mix else "hi-IN"
+        return recognizer.recognize_google(audio_data, language=lang_code)
+    except sr.UnknownValueError:
+        return ""
+    finally:
+        for p in (src_path, wav_path):
+            if os.path.exists(p):
+                os.remove(p)
 
 
 @app.post("/api/transcribe-audio")
@@ -70,39 +98,32 @@ async def transcribe_audio_chunk(
     audio: UploadFile = File(...),
     language_mix: str = Form("Hindi + English (Hinglish)"),
 ):
-    if not GEMINI_API_KEY:
-        raise HTTPException(status_code=500, detail="GEMINI_API_KEY is not configured on the server.")
-
     audio_bytes = await audio.read()
     if not audio_bytes or len(audio_bytes) < 500:
         return {"text": ""}
 
-    mime_type = audio.content_type or "audio/webm"
-    # Clean codecs parameter if present (e.g., "audio/webm;codecs=opus" -> "audio/webm")
-    if ";" in mime_type:
-        mime_type = mime_type.split(";")[0].strip()
-
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    prompt = (
-        f"Transcribe this spoken audio accurately in real time. The speaker may use {language_mix} "
-        "(a natural mix of Hindi and English). Output ONLY the exact spoken words in clean text "
-        "(use natural Roman Hinglish or Devanagari for Hindi and standard English for English). "
-        "If there is only silence or background noise, return an empty string. Do not add commentary."
-    )
+    if HAS_VALID_GEMINI_KEY:
+        mime_type = (audio.content_type or "audio/webm").split(";")[0].strip()
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        prompt = (
+            f"Transcribe this spoken audio accurately in real time ({language_mix}). "
+            "Output ONLY the exact spoken words. If silent, return empty string."
+        )
+        try:
+            response = await asyncio.to_thread(
+                client.models.generate_content,
+                model=GEMINI_STT_MODEL,
+                contents=[prompt, types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)],
+            )
+            return {"text": (response.text or "").strip()}
+        except Exception:
+            pass
 
     try:
-        response = await asyncio.to_thread(
-            client.models.generate_content,
-            model=GEMINI_STT_MODEL,
-            contents=[
-                prompt,
-                types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-            ],
-        )
-        text = (response.text or "").strip()
-        return {"text": text}
+        text = await asyncio.to_thread(transcribe_with_sr, audio_bytes, language_mix)
+        return {"text": text.strip()}
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Gemini transcription error: {str(exc)}")
+        raise HTTPException(status_code=502, detail=f"Transcription error: {str(exc)}")
 
 
 @app.get("/api/transcriptions", response_model=List[TranscriptionOut])
@@ -160,8 +181,8 @@ def delete_transcription(item_id: int, db: Session = Depends(get_db)):
 @app.websocket("/ws/transcribe")
 async def websocket_transcribe(websocket: WebSocket):
     await websocket.accept()
-    if not GEMINI_API_KEY:
-        await websocket.send_json({"type": "chunk_mode", "message": "Using Gemini chunk transcription."})
+    if not HAS_VALID_GEMINI_KEY:
+        await websocket.send_json({"type": "chunk_mode", "message": "Using server multilingual STT."})
         await websocket.close()
         return
 
@@ -169,61 +190,22 @@ async def websocket_transcribe(websocket: WebSocket):
     config = types.LiveConnectConfig(
         response_modalities=[types.LiveModality.TEXT],
         system_instruction=types.Content(
-            parts=[
-                types.Part.from_text(
-                    text=(
-                        "You are a strict real-time multilingual speech-to-text transcriber for Hindi and English (Hinglish). "
-                        "Transcribe every spoken word accurately in real time. Output ONLY the exact transcribed speech."
-                    )
-                )
-            ]
+            parts=[types.Part.from_text(text="Transcribe spoken Hindi and English accurately. Output ONLY the exact words.")]
         ),
     )
-
     try:
         async with client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
             await websocket.send_json({"type": "ready", "message": "Connected to Gemini Live"})
-
-            async def receive_from_browser():
-                try:
-                    while True:
-                        msg = await websocket.receive()
-                        if msg.get("type") == "websocket.disconnect":
-                            break
-                        if "bytes" in msg and msg["bytes"]:
-                            await session.send_realtime_input(
-                                audio=types.Blob(data=msg["bytes"], mime_type="audio/pcm;rate=16000")
-                            )
-                        elif "text" in msg and msg["text"]:
-                            data = json.loads(msg["text"])
-                            if data.get("type") == "stop":
-                                break
-                except WebSocketDisconnect:
-                    pass
-
-            async def receive_from_gemini():
-                try:
-                    async for response in session.receive():
-                        server_content = getattr(response, "server_content", None)
-                        if server_content and getattr(server_content, "model_turn", None):
-                            for part in server_content.model_turn.parts:
-                                if getattr(part, "text", None):
-                                    await websocket.send_json({"type": "transcript", "text": part.text})
-                except Exception:
-                    pass
-
-            task_browser = asyncio.create_task(receive_from_browser())
-            task_gemini = asyncio.create_task(receive_from_gemini())
-            done, pending = await asyncio.wait(
-                [task_browser, task_gemini], return_when=asyncio.FIRST_COMPLETED
-            )
-            for t in pending:
-                t.cancel()
-    except Exception as exc:
-        try:
-            await websocket.send_json({"type": "chunk_mode", "message": str(exc)})
-        except Exception:
-            pass
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if "bytes" in msg and msg["bytes"]:
+                    await session.send_realtime_input(
+                        audio=types.Blob(data=msg["bytes"], mime_type="audio/pcm;rate=16000")
+                    )
+    except Exception:
+        pass
     finally:
         try:
             await websocket.close()
