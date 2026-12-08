@@ -200,4 +200,3 @@ app.mount("/static", StaticFiles(directory="backend/static"), name="static")
 @app.get("/")
 def serve_index():
     return FileResponse("backend/static/index.html")
-EOF
