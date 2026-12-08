@@ -1,4 +1,3 @@
-cat << 'EOF' > backend/static/index.html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -8,7 +7,6 @@ cat << 'EOF' > backend/static/index.html
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
-  <!-- Header -->
   <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-10">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
       <div class="flex items-center gap-3">
@@ -28,18 +26,20 @@ cat << 'EOF' > backend/static/index.html
     </div>
   </header>
 
-  <!-- Main Content -->
   <main class="max-w-7xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
     <!-- Left Column: Live Studio -->
     <section class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
       <div>
-        <div class="flex items-center justify-between mb-5">
+        <div class="flex items-center justify-between mb-4">
           <h2 class="text-base font-semibold text-white">1. Live Speech-to-Text Studio</h2>
           <span id="recStatus" class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-400">
             <span id="recDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
             <span id="recText">Idle</span>
           </span>
         </div>
+
+        <!-- Diagnostic Banner -->
+        <div id="statusBanner" class="hidden mb-4 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300"></div>
 
         <!-- Controls -->
         <div class="flex flex-wrap items-center gap-3 mb-4">
@@ -62,7 +62,7 @@ cat << 'EOF' > backend/static/index.html
         </div>
 
         <!-- Live Audio Level Bar -->
-        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mb-5">
+        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-5">
           <div id="volumeBar" class="h-full w-0 bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 transition-all duration-75"></div>
         </div>
 
@@ -90,11 +90,9 @@ cat << 'EOF' > backend/static/index.html
             <label class="text-xs text-slate-400">Live Spoken Transcript <span class="text-slate-500">(auto-captures voice; editable)</span></label>
             <span id="wordCount" class="text-xs text-slate-400">0 words</span>
           </div>
-          <div class="relative">
-            <textarea id="transcriptBox" rows="7" placeholder="Click 'Start Speaking' and speak in Hindi, English, or Hinglish—your words appear here live..."
-              class="w-full p-4 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500 resize-none"></textarea>
-            <div id="interimOverlay" class="hidden mt-1.5 px-3 py-1.5 rounded-lg bg-indigo-950/60 border border-indigo-500/30 text-xs text-indigo-300 italic"></div>
-          </div>
+          <textarea id="transcriptBox" rows="7" placeholder="Click 'Start Speaking' and speak out loud in Hindi, English, or Hinglish..."
+            class="w-full p-4 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500 resize-none"></textarea>
+          <div id="interimOverlay" class="hidden mt-1.5 px-3 py-1.5 rounded-lg bg-indigo-950/60 border border-indigo-500/30 text-xs text-indigo-300 italic"></div>
         </div>
       </div>
 
@@ -122,14 +120,12 @@ cat << 'EOF' > backend/static/index.html
         </span>
       </div>
 
-      <!-- Search -->
       <div class="relative mb-5">
         <input id="searchInput" type="text" placeholder="Search saved transcriptions by title or text..."
           class="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
         <span class="absolute left-3 top-2.5 text-slate-500 text-sm">🔍</span>
       </div>
 
-      <!-- Records List -->
       <div id="recordsList" class="space-y-3 overflow-y-auto max-h-[520px] pr-1">
         <p class="text-sm text-slate-500 text-center py-12">No saved transcriptions yet. Click "Start Speaking" to record your first session.</p>
       </div>
@@ -176,6 +172,7 @@ cat << 'EOF' > backend/static/index.html
     const recStatus = document.getElementById("recStatus");
     const recDot = document.getElementById("recDot");
     const recText = document.getElementById("recText");
+    const statusBanner = document.getElementById("statusBanner");
     const volumeBar = document.getElementById("volumeBar");
     const engineBadge = document.getElementById("engineBadge");
     const searchInput = document.getElementById("searchInput");
@@ -190,6 +187,15 @@ cat << 'EOF' > backend/static/index.html
     let processor = null;
     let recognition = null;
     let geminiActive = false;
+
+    function showBanner(msg) {
+      statusBanner.textContent = msg;
+      statusBanner.classList.remove("hidden");
+    }
+    function hideBanner() {
+      statusBanner.classList.add("hidden");
+      statusBanner.textContent = "";
+    }
 
     function updateWordCount() {
       const text = transcriptBox.value.trim();
@@ -229,16 +235,37 @@ cat << 'EOF' > backend/static/index.html
       }
     }
 
-    function startBrowserSpeechFallback() {
+    function startBrowserSpeech() {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) return;
+      if (!SpeechRecognition) {
+        showBanner("This browser does not support Web Speech API. Please use Google Chrome or Microsoft Edge.");
+        return;
+      }
+      if (recognition) {
+        try { recognition.onend = null; recognition.stop(); } catch {}
+      }
       recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = languageMix.value.includes("English (en") ? "en-IN" : "hi-IN";
 
+      recognition.onstart = () => {
+        hideBanner();
+        engineBadge.textContent = "Live Voice Capture Active (" + recognition.lang + ")";
+      };
+
+      recognition.onerror = (event) => {
+        if (event.error === "not-allowed") {
+          showBanner("Microphone blocked by Chrome. Click the tune/lock icon left of the URL -> Microphone -> Allow, then reload.");
+        } else if (event.error === "audio-capture") {
+          showBanner("No microphone detected by Windows/Chrome. Check Windows Sound Input settings.");
+        } else if (event.error !== "no-speech" && event.error !== "aborted") {
+          showBanner("Speech recognition notice: " + event.error);
+        }
+      };
+
       recognition.onresult = (event) => {
-        if (geminiActive) return; // Gemini Live is already streaming text
+        if (geminiActive) return;
         let interim = "";
         let finalChunk = "";
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -267,18 +294,30 @@ cat << 'EOF' > backend/static/index.html
         }
       };
 
-      try { recognition.start(); } catch {}
+      try {
+        recognition.start();
+      } catch (e) {
+        showBanner("Could not start speech recognizer: " + e.message);
+      }
     }
 
     async function startRecording() {
       if (isRecording) return;
+      hideBanner();
       geminiActive = false;
-      setRecordingUI(true);
 
-      // Request mic permission first so Windows audio driver unlocks cleanly before starting speech recognition
-
+      // 1. Unlock microphone hardware & permission first
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        showBanner("Microphone access denied (" + (err.name || err.message) + "). Click the icon left of the browser URL -> Allow Microphone -> Reload.");
+        return;
+      }
+
+      setRecordingUI(true);
+
+      // 2. Start volume meter & Gemini Live WebSocket
+      try {
         audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
         const source = audioContext.createMediaStreamSource(mediaStream);
         processor = audioContext.createScriptProcessor(4096, 1, 1);
@@ -290,16 +329,19 @@ cat << 'EOF' > backend/static/index.html
           const msg = JSON.parse(event.data);
           if (msg.type === "ready") {
             geminiActive = true;
-            if (recognition) { try { recognition.stop(); } catch {} }
+            if (recognition) { try { recognition.onend = null; recognition.stop(); } catch {} }
             engineBadge.textContent = "Gemini Live Streaming";
           } else if (msg.type === "transcript" && msg.text) {
             transcriptBox.value = (transcriptBox.value + msg.text);
             updateWordCount();
           } else if (msg.type === "fallback") {
             geminiActive = false;
-            engineBadge.textContent = "Browser Speech STT Active";
-            startBrowserSpeechFallback();
+            startBrowserSpeech();
           }
+        };
+
+        ws.onerror = () => {
+          if (!geminiActive) startBrowserSpeech();
         };
 
         processor.onaudioprocess = (e) => {
@@ -313,7 +355,7 @@ cat << 'EOF' > backend/static/index.html
             pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
           }
           const rms = Math.sqrt(sum / input.length);
-          volumeBar.style.width = `${Math.min(100, Math.round(rms * 400))}%`;
+          volumeBar.style.width = `${Math.min(100, Math.round(rms * 500))}%`;
 
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(pcm16.buffer);
@@ -322,10 +364,11 @@ cat << 'EOF' > backend/static/index.html
 
         source.connect(processor);
         processor.connect(audioContext.destination);
+
+        // Start browser speech recognition cleanly after mic stream is open
+        startBrowserSpeech();
       } catch (err) {
-        recText.textContent = "Mic Error: " + (err.name || err.message);
-        alert("Microphone access failed (" + (err.name || err.message) + "). Allow microphone permission in Chrome's address bar and reload.");
-        setRecordingUI(false);
+        startBrowserSpeech();
       }
     }
 
@@ -334,13 +377,10 @@ cat << 'EOF' > backend/static/index.html
       isRecording = false;
       setRecordingUI(false);
 
-      // 1. Stop browser speech recognition immediately
       if (recognition) {
         try { recognition.onend = null; recognition.stop(); } catch {}
         recognition = null;
       }
-
-      // 2. Stop microphone tracks & audio context immediately
       if (processor) {
         try { processor.disconnect(); } catch {}
         processor = null;
@@ -353,8 +393,6 @@ cat << 'EOF' > backend/static/index.html
         mediaStream.getTracks().forEach((t) => t.stop());
         mediaStream = null;
       }
-
-      // 3. Close WebSocket cleanly
       if (ws) {
         try {
           if (ws.readyState === WebSocket.OPEN) {
@@ -365,7 +403,6 @@ cat << 'EOF' > backend/static/index.html
         ws = null;
       }
 
-      // 4. Auto-save to database if enabled and text exists
       if (autoSaveToggle.checked && transcriptBox.value.trim()) {
         await saveTranscription();
       }
@@ -383,7 +420,7 @@ cat << 'EOF' > backend/static/index.html
     async function saveTranscription() {
       const content = transcriptBox.value.trim();
       if (!content) {
-        alert("Speak or enter some text before saving.");
+        showBanner("Speak or enter some text before saving.");
         return;
       }
       const title = sessionTitle.value.trim() || `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
@@ -496,4 +533,3 @@ cat << 'EOF' > backend/static/index.html
   </script>
 </body>
 </html>
-EOF
