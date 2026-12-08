@@ -38,14 +38,12 @@
           </span>
         </div>
 
-        <!-- Active Microphone & Status Info -->
-        <div id="micInfo" class="mb-3 text-[11px] text-slate-400 flex items-center justify-between">
+        <div class="mb-3 text-[11px] text-slate-400 flex items-center justify-between">
           <span id="micDeviceLabel">Mic: Ready (Click Start Speaking)</span>
           <span id="micLevelLabel">Level: 0%</span>
         </div>
 
-        <!-- Diagnostic / Processing Banner -->
-        <div id="statusBanner" class="hidden mb-4 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300"></div>
+        <div id="statusBanner" class="hidden mb-4 px-3 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-xs text-indigo-200"></div>
 
         <!-- Controls -->
         <div class="flex flex-wrap items-center gap-3 mb-4">
@@ -68,8 +66,17 @@
         </div>
 
         <!-- Live Audio Level Bar -->
-        <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden mb-5">
+        <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden mb-4">
           <div id="volumeBar" class="h-full w-0 bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 transition-all duration-75"></div>
+        </div>
+
+        <!-- Audio File Upload Backup (in case browser blocks mic) -->
+        <div class="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800/80">
+          <span class="text-[11px] text-slate-400">Or upload audio file (.wav/.mp3/.webm):</span>
+          <label class="cursor-pointer px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-indigo-300 font-medium transition">
+            Upload Audio
+            <input id="audioFileInput" type="file" accept="audio/*" class="hidden" />
+          </label>
         </div>
 
         <!-- Metadata Inputs -->
@@ -96,7 +103,7 @@
             <label class="text-xs text-slate-400">Live Spoken Transcript <span class="text-slate-500">(auto-transcribes voice; editable)</span></label>
             <span id="wordCount" class="text-xs text-slate-400">0 words</span>
           </div>
-          <textarea id="transcriptBox" rows="7" placeholder="Click 'Start Speaking' and speak out loud in Hindi, English, or Hinglish..."
+          <textarea id="transcriptBox" rows="6" placeholder="Click 'Start Speaking' and speak out loud in Hindi, English, or Hinglish..."
             class="w-full p-4 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500 resize-none"></textarea>
         </div>
       </div>
@@ -169,6 +176,7 @@
     const btnTts = document.getElementById("btnTts");
     const btnClear = document.getElementById("btnClear");
     const btnSave = document.getElementById("btnSave");
+    const audioFileInput = document.getElementById("audioFileInput");
     const transcriptBox = document.getElementById("transcriptBox");
     const sessionTitle = document.getElementById("sessionTitle");
     const languageMix = document.getElementById("languageMix");
@@ -195,14 +203,16 @@
     let recordedChunks = [];
     let geminiLiveReceived = false;
     let chunkTimer = null;
+    let savedRecordsCache = [];
 
-    function showBanner(msg, isError = false) {
+    function showBanner(msg, isError) {
       statusBanner.textContent = msg;
       statusBanner.className = isError
         ? "mb-4 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300"
         : "mb-4 px-3 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-xs text-indigo-200";
       statusBanner.classList.remove("hidden");
     }
+
     function hideBanner() {
       statusBanner.classList.add("hidden");
       statusBanner.textContent = "";
@@ -211,7 +221,7 @@
     function updateWordCount() {
       const text = transcriptBox.value.trim();
       const words = text ? text.split(/\s+/).length : 0;
-      wordCount.textContent = `${words} word${words === 1 ? "" : "s"}`;
+      wordCount.textContent = words + " word" + (words === 1 ? "" : "s");
     }
     transcriptBox.addEventListener("input", updateWordCount);
 
@@ -240,22 +250,22 @@
         engineBadge.textContent = data.gemini_configured
           ? "Gemini Live + Server STT Ready"
           : "API Key Missing";
-      } catch {
+      } catch (e) {
         engineBadge.textContent = "Server Offline";
       }
     }
 
-    async function transcribeRecordedBlob(blob) {
-      if (!blob || blob.size < 600 || geminiLiveReceived) return;
-      showBanner("Transcribing spoken audio with Gemini...");
+    async function transcribeBlob(blob, filename) {
+      if (!blob || blob.size < 400 || geminiLiveReceived) return;
+      showBanner("Transcribing spoken audio with Gemini...", false);
       try {
         const formData = new FormData();
-        formData.append("audio", blob, "speech.webm");
+        formData.append("audio", blob, filename || "speech.webm");
         formData.append("language_mix", languageMix.value);
 
         const res = await fetch("/api/transcribe-audio", {
           method: "POST",
-          body: formData,
+          body: formData
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -268,7 +278,7 @@
           updateWordCount();
           hideBanner();
         } else {
-          showBanner("No speech detected in audio—check that your mic level bar moves above 10% while speaking.", true);
+          showBanner("No speech detected—check that your mic level bar moves above 5% while speaking.", true);
         }
       } catch (e) {
         showBanner("Network error during transcription: " + e.message, true);
@@ -281,56 +291,58 @@
       geminiLiveReceived = false;
       recordedChunks = [];
 
-      // 1. Acquire microphone stream
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showBanner("Browser microphone API unavailable. Open this URL in Google Chrome or Edge.", true);
+        return;
+      }
+
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
         });
         const track = mediaStream.getAudioTracks()[0];
         if (track && track.label) {
-          micDeviceLabel.textContent = "Mic: " + track.label.slice(0, 38);
+          micDeviceLabel.textContent = "Mic: " + track.label.slice(0, 36);
         }
       } catch (err) {
-        showBanner("Microphone blocked (" + (err.name || err.message) + "). Click the icon left of the browser URL -> Allow Microphone -> Reload.", true);
+        showBanner("Microphone blocked (" + (err.name || err.message) + "). Click the lock/tune icon left of the URL -> Allow Microphone -> Reload.", true);
         return;
       }
 
       setRecordingUI(true);
 
-      // 2. Start MediaRecorder for reliable Gemini server-side STT
       try {
-        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-          ? "audio/webm;codecs=opus"
-          : "audio/webm";
-        mediaRecorder = new MediaRecorder(mediaStream, { mimeType });
-        mediaRecorder.ondataavailable = (e) => {
+        const options = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? { mimeType: "audio/webm;codecs=opus" }
+          : (MediaRecorder.isTypeSupported("audio/webm") ? { mimeType: "audio/webm" } : {});
+        mediaRecorder = new MediaRecorder(mediaStream, options);
+        mediaRecorder.ondataavailable = function(e) {
           if (e.data && e.data.size > 0) {
             recordedChunks.push(e.data);
           }
         };
         mediaRecorder.start(500);
 
-        // Stream periodic 4-second chunks so words appear live while speaking
-        chunkTimer = setInterval(async () => {
+        chunkTimer = setInterval(async function() {
           if (!isRecording || geminiLiveReceived || recordedChunks.length === 0) return;
-          const snapshot = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+          const snapshot = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
           recordedChunks = [];
-          await transcribeRecordedBlob(snapshot);
+          await transcribeBlob(snapshot, "chunk.webm");
         }, 4000);
       } catch (e) {
         console.warn("MediaRecorder notice:", e);
       }
 
-      // 3. Start AudioContext volume meter + Gemini Live WebSocket
       try {
-        audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        audioContext = new AudioCtx({ sampleRate: 16000 });
         const source = audioContext.createMediaStreamSource(mediaStream);
         processor = audioContext.createScriptProcessor(4096, 1, 1);
 
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        ws = new WebSocket(`${proto}//${window.location.host}/ws/transcribe`);
+        ws = new WebSocket(proto + "//" + window.location.host + "/ws/transcribe");
 
-        ws.onmessage = (event) => {
+        ws.onmessage = function(event) {
           const msg = JSON.parse(event.data);
           if (msg.type === "ready") {
             engineBadge.textContent = "Gemini Live Streaming";
@@ -344,7 +356,7 @@
           }
         };
 
-        processor.onaudioprocess = (e) => {
+        processor.onaudioprocess = function(e) {
           if (!isRecording) return;
           const input = e.inputBuffer.getChannelData(0);
           let sum = 0;
@@ -356,8 +368,8 @@
           }
           const rms = Math.sqrt(sum / input.length);
           const pct = Math.min(100, Math.round(rms * 500));
-          volumeBar.style.width = `${pct}%`;
-          micLevelLabel.textContent = `Level: ${pct}%`;
+          volumeBar.style.width = pct + "%";
+          micLevelLabel.textContent = "Level: " + pct + "%";
 
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(pcm16.buffer);
@@ -381,13 +393,12 @@
         chunkTimer = null;
       }
 
-      // Stop MediaRecorder and transcribe final audio segment
       let finalBlob = null;
       if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        await new Promise((resolve) => {
-          mediaRecorder.onstop = () => {
+        await new Promise(function(resolve) {
+          mediaRecorder.onstop = function() {
             if (recordedChunks.length > 0) {
-              finalBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+              finalBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
               recordedChunks = [];
             }
             resolve();
@@ -397,15 +408,15 @@
       }
 
       if (processor) {
-        try { processor.disconnect(); } catch {}
+        try { processor.disconnect(); } catch (e) {}
         processor = null;
       }
       if (audioContext) {
-        try { await audioContext.close(); } catch {}
+        try { await audioContext.close(); } catch (e) {}
         audioContext = null;
       }
       if (mediaStream) {
-        mediaStream.getTracks().forEach((t) => t.stop());
+        mediaStream.getTracks().forEach(function(t) { t.stop(); });
         mediaStream = null;
       }
       if (ws) {
@@ -414,12 +425,12 @@
             ws.send(JSON.stringify({ type: "stop" }));
           }
           ws.close();
-        } catch {}
+        } catch (e) {}
         ws = null;
       }
 
       if (finalBlob && !geminiLiveReceived) {
-        await transcribeRecordedBlob(finalBlob);
+        await transcribeBlob(finalBlob, "final.webm");
       }
 
       if (autoSaveToggle.checked && transcriptBox.value.trim()) {
@@ -431,7 +442,7 @@
       if (!text || !text.trim()) return;
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text.trim());
-      utterance.lang = lang && lang.includes("English (en") ? "en-IN" : "hi-IN";
+      utterance.lang = (lang && lang.indexOf("English (en") !== -1) ? "en-IN" : "hi-IN";
       utterance.rate = 0.98;
       window.speechSynthesis.speak(utterance);
     }
@@ -439,18 +450,18 @@
     async function saveTranscription() {
       const content = transcriptBox.value.trim();
       if (!content) {
-        showBanner("Speak or enter some text before saving.", true);
+        showBanner("Speak or upload audio before saving.", true);
         return;
       }
-      const title = sessionTitle.value.trim() || `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      const title = sessionTitle.value.trim() || ("Session " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       const res = await fetch("/api/transcriptions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title,
+          title: title,
           language_mix: languageMix.value,
-          content,
-        }),
+          content: content
+        })
       });
       if (res.ok) {
         sessionTitle.value = "";
@@ -458,51 +469,86 @@
       }
     }
 
-    async function loadRecords(query = "") {
-      const url = query ? `/api/transcriptions?q=${encodeURIComponent(query)}` : "/api/transcriptions";
-      const res = await fetch(url);
-      const items = await res.json();
-      recordCount.textContent = `${items.length} Record${items.length === 1 ? "" : "s"}`;
+    function renderRecords(items) {
+      savedRecordsCache = items;
+      recordCount.textContent = items.length + " Record" + (items.length === 1 ? "" : "s");
+      recordsList.innerHTML = "";
 
       if (!items.length) {
-        recordsList.innerHTML = `<p class="text-sm text-slate-500 text-center py-12">No saved transcriptions found.</p>`;
+        const empty = document.createElement("p");
+        empty.className = "text-sm text-slate-500 text-center py-12";
+        empty.textContent = "No saved transcriptions found.";
+        recordsList.appendChild(empty);
         return;
       }
 
-      recordsList.innerHTML = items.map((item) => `
-        <article class="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition">
-          <div class="flex items-start justify-between gap-2 mb-2">
-            <div>
-              <h3 class="text-sm font-semibold text-white">${escapeHtml(item.title)}</h3>
-              <span class="inline-block mt-0.5 text-[11px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                ${escapeHtml(item.language_mix)}
-              </span>
-            </div>
-            <span class="text-[11px] text-slate-500">${new Date(item.created_at).toLocaleString()}</span>
-          </div>
-          <p class="text-sm text-slate-300 whitespace-pre-wrap mb-3 leading-relaxed">${escapeHtml(item.content)}</p>
-          <div class="flex items-center gap-2 pt-2 border-t border-slate-900">
-            <button onclick='speakText(${JSON.stringify(item.content)}, ${JSON.stringify(item.language_mix)})'
-              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition">
-              🔊 Listen
-            </button>
-            <button onclick='openEditModal(${JSON.stringify(item)})'
-              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-xs text-slate-200 hover:text-white transition">
-              ✏️ Edit
-            </button>
-            <button onclick="deleteRecord(${item.id})"
-              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-xs text-slate-200 hover:text-white transition ml-auto">
-              🗑️ Delete
-            </button>
-          </div>
-        </article>
-      `).join("");
+      items.forEach(function(item) {
+        const card = document.createElement("article");
+        card.className = "p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition";
+
+        const topRow = document.createElement("div");
+        topRow.className = "flex items-start justify-between gap-2 mb-2";
+
+        const titleWrap = document.createElement("div");
+        const h3 = document.createElement("h3");
+        h3.className = "text-sm font-semibold text-white";
+        h3.textContent = item.title;
+
+        const badge = document.createElement("span");
+        badge.className = "inline-block mt-0.5 text-[11px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20";
+        badge.textContent = item.language_mix;
+
+        titleWrap.appendChild(h3);
+        titleWrap.appendChild(badge);
+
+        const dateSpan = document.createElement("span");
+        dateSpan.className = "text-[11px] text-slate-500";
+        dateSpan.textContent = new Date(item.created_at).toLocaleString();
+
+        topRow.appendChild(titleWrap);
+        topRow.appendChild(dateSpan);
+
+        const bodyP = document.createElement("p");
+        bodyP.className = "text-sm text-slate-300 whitespace-pre-wrap mb-3 leading-relaxed";
+        bodyP.textContent = item.content;
+
+        const actions = document.createElement("div");
+        actions.className = "flex items-center gap-2 pt-2 border-t border-slate-900";
+
+        const btnListen = document.createElement("button");
+        btnListen.type = "button";
+        btnListen.className = "px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition";
+        btnListen.textContent = "🔊 Listen";
+        btnListen.onclick = function() { speakText(item.content, item.language_mix); };
+
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.className = "px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-xs text-slate-200 hover:text-white transition";
+        btnEdit.textContent = "✏️ Edit";
+        btnEdit.onclick = function() { openEditModal(item); };
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-xs text-slate-200 hover:text-white transition ml-auto";
+        btnDel.textContent = "🗑️ Delete";
+        btnDel.onclick = function() { deleteRecord(item.id); };
+
+        actions.appendChild(btnListen);
+        actions.appendChild(btnEdit);
+        actions.appendChild(btnDel);
+
+        card.appendChild(topRow);
+        card.appendChild(bodyP);
+        card.appendChild(actions);
+        recordsList.appendChild(card);
+      });
     }
 
-    function escapeHtml(str) {
-      return String(str).replace(/[&<>"']/g, (m) => ({
-        "&": "&", "<": "<", ">": ">", '"': """, "'": "'"
-      }[m]));
+    async function loadRecords(query) {
+      const url = query ? ("/api/transcriptions?q=" + encodeURIComponent(query)) : "/api/transcriptions";
+      const res = await fetch(url);
+      const items = await res.json();
+      renderRecords(items);
     }
 
     function openEditModal(item) {
@@ -513,39 +559,47 @@
       document.getElementById("editModal").classList.remove("hidden");
     }
 
-    document.getElementById("btnCancelEdit").onclick = () => {
+    document.getElementById("btnCancelEdit").onclick = function() {
       document.getElementById("editModal").classList.add("hidden");
     };
 
-    document.getElementById("btnConfirmEdit").onclick = async () => {
+    document.getElementById("btnConfirmEdit").onclick = async function() {
       const id = document.getElementById("editId").value;
-      await fetch(`/api/transcriptions/${id}`, {
+      await fetch("/api/transcriptions/" + id, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: document.getElementById("editTitle").value,
           language_mix: document.getElementById("editLang").value,
-          content: document.getElementById("editContent").value,
-        }),
+          content: document.getElementById("editContent").value
+        })
       });
       document.getElementById("editModal").classList.add("hidden");
       loadRecords(searchInput.value);
     };
 
     async function deleteRecord(id) {
-      await fetch(`/api/transcriptions/${id}`, { method: "DELETE" });
+      await fetch("/api/transcriptions/" + id, { method: "DELETE" });
       loadRecords(searchInput.value);
     }
 
+    audioFileInput.onchange = async function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      geminiLiveReceived = false;
+      await transcribeBlob(file, file.name);
+      audioFileInput.value = "";
+    };
+
     btnStart.onclick = startRecording;
     btnStop.onclick = stopRecording;
-    btnTts.onclick = () => speakText(transcriptBox.value, languageMix.value);
-    btnClear.onclick = () => {
+    btnTts.onclick = function() { speakText(transcriptBox.value, languageMix.value); };
+    btnClear.onclick = function() {
       transcriptBox.value = "";
       updateWordCount();
     };
     btnSave.onclick = saveTranscription;
-    searchInput.oninput = (e) => loadRecords(e.target.value);
+    searchInput.oninput = function(e) { loadRecords(e.target.value); };
 
     checkHealth();
     loadRecords();
