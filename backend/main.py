@@ -4,7 +4,7 @@ import asyncio
 from typing import List, Optional
 from datetime import datetime
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -27,6 +27,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025").strip()
 if GEMINI_LIVE_MODEL == "gemini-3.8-live":
     GEMINI_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+GEMINI_STT_MODEL = "gemini-2.5-flash"
 
 
 class TranscriptionCreate(BaseModel):
@@ -58,9 +59,50 @@ def health_check():
     return {
         "status": "ok",
         "gemini_configured": bool(GEMINI_API_KEY),
-        "model": GEMINI_LIVE_MODEL,
+        "live_model": GEMINI_LIVE_MODEL,
+        "stt_model": GEMINI_STT_MODEL,
         "database": "connected",
     }
+
+
+@app.post("/api/transcribe-audio")
+async def transcribe_audio_chunk(
+    audio: UploadFile = File(...),
+    language_mix: str = Form("Hindi + English (Hinglish)"),
+):
+    if not GEMINI_API_KEY:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY is not configured on the server.")
+
+    audio_bytes = await audio.read()
+    if not audio_bytes or len(audio_bytes) < 500:
+        return {"text": ""}
+
+    mime_type = audio.content_type or "audio/webm"
+    # Clean codecs parameter if present (e.g., "audio/webm;codecs=opus" -> "audio/webm")
+    if ";" in mime_type:
+        mime_type = mime_type.split(";")[0].strip()
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    prompt = (
+        f"Transcribe this spoken audio accurately in real time. The speaker may use {language_mix} "
+        "(a natural mix of Hindi and English). Output ONLY the exact spoken words in clean text "
+        "(use natural Roman Hinglish or Devanagari for Hindi and standard English for English). "
+        "If there is only silence or background noise, return an empty string. Do not add commentary."
+    )
+
+    try:
+        response = await asyncio.to_thread(
+            client.models.generate_content,
+            model=GEMINI_STT_MODEL,
+            contents=[
+                prompt,
+                types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+            ],
+        )
+        text = (response.text or "").strip()
+        return {"text": text}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini transcription error: {str(exc)}")
 
 
 @app.get("/api/transcriptions", response_model=List[TranscriptionOut])
@@ -119,7 +161,7 @@ def delete_transcription(item_id: int, db: Session = Depends(get_db)):
 async def websocket_transcribe(websocket: WebSocket):
     await websocket.accept()
     if not GEMINI_API_KEY:
-        await websocket.send_json({"type": "fallback", "message": "Using browser speech engine."})
+        await websocket.send_json({"type": "chunk_mode", "message": "Using Gemini chunk transcription."})
         await websocket.close()
         return
 
@@ -149,14 +191,12 @@ async def websocket_transcribe(websocket: WebSocket):
                         if msg.get("type") == "websocket.disconnect":
                             break
                         if "bytes" in msg and msg["bytes"]:
-                            await session.send(
-                                input={"data": msg["bytes"], "mime_type": "audio/pcm;rate=16000"},
-                                end_of_turn=False,
+                            await session.send_realtime_input(
+                                audio=types.Blob(data=msg["bytes"], mime_type="audio/pcm;rate=16000")
                             )
                         elif "text" in msg and msg["text"]:
                             data = json.loads(msg["text"])
                             if data.get("type") == "stop":
-                                await session.send(input="", end_of_turn=True)
                                 break
                 except WebSocketDisconnect:
                     pass
@@ -181,7 +221,7 @@ async def websocket_transcribe(websocket: WebSocket):
                 t.cancel()
     except Exception as exc:
         try:
-            await websocket.send_json({"type": "fallback", "message": str(exc)})
+            await websocket.send_json({"type": "chunk_mode", "message": str(exc)})
         except Exception:
             pass
     finally:

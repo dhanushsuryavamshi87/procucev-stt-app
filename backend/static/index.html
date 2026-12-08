@@ -30,7 +30,7 @@
     <!-- Left Column: Live Studio -->
     <section class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
       <div>
-        <div class="flex items-center justify-between mb-4">
+        <div class="flex items-center justify-between mb-3">
           <h2 class="text-base font-semibold text-white">1. Live Speech-to-Text Studio</h2>
           <span id="recStatus" class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-400">
             <span id="recDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
@@ -38,7 +38,13 @@
           </span>
         </div>
 
-        <!-- Diagnostic Banner -->
+        <!-- Active Microphone & Status Info -->
+        <div id="micInfo" class="mb-3 text-[11px] text-slate-400 flex items-center justify-between">
+          <span id="micDeviceLabel">Mic: Ready (Click Start Speaking)</span>
+          <span id="micLevelLabel">Level: 0%</span>
+        </div>
+
+        <!-- Diagnostic / Processing Banner -->
         <div id="statusBanner" class="hidden mb-4 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300"></div>
 
         <!-- Controls -->
@@ -62,7 +68,7 @@
         </div>
 
         <!-- Live Audio Level Bar -->
-        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-5">
+        <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden mb-5">
           <div id="volumeBar" class="h-full w-0 bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 transition-all duration-75"></div>
         </div>
 
@@ -87,12 +93,11 @@
         <!-- Live Transcript Display -->
         <div class="mb-4">
           <div class="flex items-center justify-between mb-1.5">
-            <label class="text-xs text-slate-400">Live Spoken Transcript <span class="text-slate-500">(auto-captures voice; editable)</span></label>
+            <label class="text-xs text-slate-400">Live Spoken Transcript <span class="text-slate-500">(auto-transcribes voice; editable)</span></label>
             <span id="wordCount" class="text-xs text-slate-400">0 words</span>
           </div>
           <textarea id="transcriptBox" rows="7" placeholder="Click 'Start Speaking' and speak out loud in Hindi, English, or Hinglish..."
             class="w-full p-4 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500 resize-none"></textarea>
-          <div id="interimOverlay" class="hidden mt-1.5 px-3 py-1.5 rounded-lg bg-indigo-950/60 border border-indigo-500/30 text-xs text-indigo-300 italic"></div>
         </div>
       </div>
 
@@ -165,13 +170,14 @@
     const btnClear = document.getElementById("btnClear");
     const btnSave = document.getElementById("btnSave");
     const transcriptBox = document.getElementById("transcriptBox");
-    const interimOverlay = document.getElementById("interimOverlay");
     const sessionTitle = document.getElementById("sessionTitle");
     const languageMix = document.getElementById("languageMix");
     const wordCount = document.getElementById("wordCount");
     const recStatus = document.getElementById("recStatus");
     const recDot = document.getElementById("recDot");
     const recText = document.getElementById("recText");
+    const micDeviceLabel = document.getElementById("micDeviceLabel");
+    const micLevelLabel = document.getElementById("micLevelLabel");
     const statusBanner = document.getElementById("statusBanner");
     const volumeBar = document.getElementById("volumeBar");
     const engineBadge = document.getElementById("engineBadge");
@@ -185,11 +191,16 @@
     let mediaStream = null;
     let audioContext = null;
     let processor = null;
-    let recognition = null;
-    let geminiActive = false;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let geminiLiveReceived = false;
+    let chunkTimer = null;
 
-    function showBanner(msg) {
+    function showBanner(msg, isError = false) {
       statusBanner.textContent = msg;
+      statusBanner.className = isError
+        ? "mb-4 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300"
+        : "mb-4 px-3 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-xs text-indigo-200";
       statusBanner.classList.remove("hidden");
     }
     function hideBanner() {
@@ -218,8 +229,7 @@
         recDot.className = "w-2 h-2 rounded-full bg-slate-500";
         recText.textContent = "Idle";
         volumeBar.style.width = "0%";
-        interimOverlay.classList.add("hidden");
-        interimOverlay.textContent = "";
+        micLevelLabel.textContent = "Level: 0%";
       }
     }
 
@@ -228,95 +238,90 @@
         const res = await fetch("/api/health");
         const data = await res.json();
         engineBadge.textContent = data.gemini_configured
-          ? "Gemini Live + Hybrid STT Ready"
-          : "Web Speech STT Ready";
+          ? "Gemini Live + Server STT Ready"
+          : "API Key Missing";
       } catch {
-        engineBadge.textContent = "Offline";
+        engineBadge.textContent = "Server Offline";
       }
     }
 
-    function startBrowserSpeech() {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        showBanner("This browser does not support Web Speech API. Please use Google Chrome or Microsoft Edge.");
-        return;
-      }
-      if (recognition) {
-        try { recognition.onend = null; recognition.stop(); } catch {}
-      }
-      recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = languageMix.value.includes("English (en") ? "en-IN" : "hi-IN";
-
-      recognition.onstart = () => {
-        hideBanner();
-        engineBadge.textContent = "Live Voice Capture Active (" + recognition.lang + ")";
-      };
-
-      recognition.onerror = (event) => {
-        if (event.error === "not-allowed") {
-          showBanner("Microphone blocked by Chrome. Click the tune/lock icon left of the URL -> Microphone -> Allow, then reload.");
-        } else if (event.error === "audio-capture") {
-          showBanner("No microphone detected by Windows/Chrome. Check Windows Sound Input settings.");
-        } else if (event.error !== "no-speech" && event.error !== "aborted") {
-          showBanner("Speech recognition notice: " + event.error);
-        }
-      };
-
-      recognition.onresult = (event) => {
-        if (geminiActive) return;
-        let interim = "";
-        let finalChunk = "";
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const piece = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalChunk += piece + " ";
-          } else {
-            interim += piece;
-          }
-        }
-        if (finalChunk) {
-          transcriptBox.value = (transcriptBox.value + " " + finalChunk).replace(/\s+/g, " ").trim() + " ";
-          updateWordCount();
-        }
-        if (interim) {
-          interimOverlay.textContent = "Hearing: " + interim;
-          interimOverlay.classList.remove("hidden");
-        } else {
-          interimOverlay.classList.add("hidden");
-        }
-      };
-
-      recognition.onend = () => {
-        if (isRecording && !geminiActive) {
-          try { recognition.start(); } catch {}
-        }
-      };
-
+    async function transcribeRecordedBlob(blob) {
+      if (!blob || blob.size < 600 || geminiLiveReceived) return;
+      showBanner("Transcribing spoken audio with Gemini...");
       try {
-        recognition.start();
+        const formData = new FormData();
+        formData.append("audio", blob, "speech.webm");
+        formData.append("language_mix", languageMix.value);
+
+        const res = await fetch("/api/transcribe-audio", {
+          method: "POST",
+          body: formData,
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showBanner("Transcription error: " + (err.detail || res.statusText), true);
+          return;
+        }
+        const data = await res.json();
+        if (data.text) {
+          transcriptBox.value = (transcriptBox.value + " " + data.text).replace(/\s+/g, " ").trim() + " ";
+          updateWordCount();
+          hideBanner();
+        } else {
+          showBanner("No speech detected in audio—check that your mic level bar moves above 10% while speaking.", true);
+        }
       } catch (e) {
-        showBanner("Could not start speech recognizer: " + e.message);
+        showBanner("Network error during transcription: " + e.message, true);
       }
     }
 
     async function startRecording() {
       if (isRecording) return;
       hideBanner();
-      geminiActive = false;
+      geminiLiveReceived = false;
+      recordedChunks = [];
 
-      // 1. Unlock microphone hardware & permission first
+      // 1. Acquire microphone stream
       try {
-        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        const track = mediaStream.getAudioTracks()[0];
+        if (track && track.label) {
+          micDeviceLabel.textContent = "Mic: " + track.label.slice(0, 38);
+        }
       } catch (err) {
-        showBanner("Microphone access denied (" + (err.name || err.message) + "). Click the icon left of the browser URL -> Allow Microphone -> Reload.");
+        showBanner("Microphone blocked (" + (err.name || err.message) + "). Click the icon left of the browser URL -> Allow Microphone -> Reload.", true);
         return;
       }
 
       setRecordingUI(true);
 
-      // 2. Start volume meter & Gemini Live WebSocket
+      // 2. Start MediaRecorder for reliable Gemini server-side STT
+      try {
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : "audio/webm";
+        mediaRecorder = new MediaRecorder(mediaStream, { mimeType });
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            recordedChunks.push(e.data);
+          }
+        };
+        mediaRecorder.start(500);
+
+        // Stream periodic 4-second chunks so words appear live while speaking
+        chunkTimer = setInterval(async () => {
+          if (!isRecording || geminiLiveReceived || recordedChunks.length === 0) return;
+          const snapshot = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+          recordedChunks = [];
+          await transcribeRecordedBlob(snapshot);
+        }, 4000);
+      } catch (e) {
+        console.warn("MediaRecorder notice:", e);
+      }
+
+      // 3. Start AudioContext volume meter + Gemini Live WebSocket
       try {
         audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
         const source = audioContext.createMediaStreamSource(mediaStream);
@@ -328,20 +333,15 @@
         ws.onmessage = (event) => {
           const msg = JSON.parse(event.data);
           if (msg.type === "ready") {
-            geminiActive = true;
-            if (recognition) { try { recognition.onend = null; recognition.stop(); } catch {} }
             engineBadge.textContent = "Gemini Live Streaming";
           } else if (msg.type === "transcript" && msg.text) {
-            transcriptBox.value = (transcriptBox.value + msg.text);
+            geminiLiveReceived = true;
+            transcriptBox.value = transcriptBox.value + msg.text;
             updateWordCount();
-          } else if (msg.type === "fallback") {
-            geminiActive = false;
-            startBrowserSpeech();
+            hideBanner();
+          } else if (msg.type === "chunk_mode") {
+            engineBadge.textContent = "Gemini Multilingual STT Active";
           }
-        };
-
-        ws.onerror = () => {
-          if (!geminiActive) startBrowserSpeech();
         };
 
         processor.onaudioprocess = (e) => {
@@ -355,7 +355,9 @@
             pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
           }
           const rms = Math.sqrt(sum / input.length);
-          volumeBar.style.width = `${Math.min(100, Math.round(rms * 500))}%`;
+          const pct = Math.min(100, Math.round(rms * 500));
+          volumeBar.style.width = `${pct}%`;
+          micLevelLabel.textContent = `Level: ${pct}%`;
 
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(pcm16.buffer);
@@ -364,11 +366,8 @@
 
         source.connect(processor);
         processor.connect(audioContext.destination);
-
-        // Start browser speech recognition cleanly after mic stream is open
-        startBrowserSpeech();
       } catch (err) {
-        startBrowserSpeech();
+        console.warn("AudioContext notice:", err);
       }
     }
 
@@ -377,10 +376,26 @@
       isRecording = false;
       setRecordingUI(false);
 
-      if (recognition) {
-        try { recognition.onend = null; recognition.stop(); } catch {}
-        recognition = null;
+      if (chunkTimer) {
+        clearInterval(chunkTimer);
+        chunkTimer = null;
       }
+
+      // Stop MediaRecorder and transcribe final audio segment
+      let finalBlob = null;
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        await new Promise((resolve) => {
+          mediaRecorder.onstop = () => {
+            if (recordedChunks.length > 0) {
+              finalBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+              recordedChunks = [];
+            }
+            resolve();
+          };
+          mediaRecorder.stop();
+        });
+      }
+
       if (processor) {
         try { processor.disconnect(); } catch {}
         processor = null;
@@ -403,6 +418,10 @@
         ws = null;
       }
 
+      if (finalBlob && !geminiLiveReceived) {
+        await transcribeRecordedBlob(finalBlob);
+      }
+
       if (autoSaveToggle.checked && transcriptBox.value.trim()) {
         await saveTranscription();
       }
@@ -420,7 +439,7 @@
     async function saveTranscription() {
       const content = transcriptBox.value.trim();
       if (!content) {
-        showBanner("Speak or enter some text before saving.");
+        showBanner("Speak or enter some text before saving.", true);
         return;
       }
       const title = sessionTitle.value.trim() || `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
