@@ -1,11 +1,7 @@
 import os
-import io
-import wave
 import json
 import asyncio
 import tempfile
-import subprocess
-import imageio_ffmpeg
 from typing import List, Optional
 from datetime import datetime
 
@@ -64,23 +60,16 @@ def health_check():
     return {
         "status": "ok",
         "gemini_configured": HAS_VALID_GEMINI_KEY,
-        "engine": "Gemini + Multilingual Fallback STT",
+        "engine": "Multilingual Real-Time WAV + Gemini STT",
         "database": "connected",
     }
 
 
-def transcribe_with_sr(audio_bytes: bytes, language_mix: str) -> str:
-    with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as src_f:
-        src_f.write(audio_bytes)
-        src_path = src_f.name
-    wav_path = src_path + ".wav"
+def transcribe_wav_bytes(wav_bytes: bytes, language_mix: str) -> str:
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        f.write(wav_bytes)
+        wav_path = f.name
     try:
-        subprocess.run(
-            [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", src_path, "-ar", "16000", "-ac", "1", wav_path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
         recognizer = sr.Recognizer()
         with sr.AudioFile(wav_path) as source:
             audio_data = recognizer.record(source)
@@ -89,9 +78,8 @@ def transcribe_with_sr(audio_bytes: bytes, language_mix: str) -> str:
     except sr.UnknownValueError:
         return ""
     finally:
-        for p in (src_path, wav_path):
-            if os.path.exists(p):
-                os.remove(p)
+        if os.path.exists(wav_path):
+            os.remove(wav_path)
 
 
 @app.post("/api/transcribe-audio")
@@ -100,11 +88,11 @@ async def transcribe_audio_chunk(
     language_mix: str = Form("Hindi + English (Hinglish)"),
 ):
     audio_bytes = await audio.read()
-    if not audio_bytes or len(audio_bytes) < 500:
+    if not audio_bytes or len(audio_bytes) < 1000:
         return {"text": ""}
 
     if HAS_VALID_GEMINI_KEY:
-        mime_type = (audio.content_type or "audio/webm").split(";")[0].strip()
+        mime_type = (audio.content_type or "audio/wav").split(";")[0].strip()
         client = genai.Client(api_key=GEMINI_API_KEY)
         prompt = (
             f"Transcribe this spoken audio accurately in real time ({language_mix}). "
@@ -121,7 +109,7 @@ async def transcribe_audio_chunk(
             pass
 
     try:
-        text = await asyncio.to_thread(transcribe_with_sr, audio_bytes, language_mix)
+        text = await asyncio.to_thread(transcribe_wav_bytes, audio_bytes, language_mix)
         return {"text": text.strip()}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Transcription error: {str(exc)}")
@@ -183,7 +171,7 @@ def delete_transcription(item_id: int, db: Session = Depends(get_db)):
 async def websocket_transcribe(websocket: WebSocket):
     await websocket.accept()
     if not HAS_VALID_GEMINI_KEY:
-        await websocket.send_json({"type": "chunk_mode", "message": "Using server multilingual STT."})
+        await websocket.send_json({"type": "chunk_mode", "message": "Using server multilingual WAV STT."})
         await websocket.close()
         return
 

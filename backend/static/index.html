@@ -204,6 +204,40 @@
     let geminiLiveReceived = false;
     let chunkTimer = null;
     let savedRecordsCache = [];
+    let pcmBufferChunks = [];
+    let currentSampleRate = 16000;
+
+    function encodeWavBlob(chunks, sampleRate) {
+      let totalLen = 0;
+      for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+      const buffer = new ArrayBuffer(44 + totalLen * 2);
+      const view = new DataView(buffer);
+      function writeStr(off, s) {
+        for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+      }
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + totalLen * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, totalLen * 2, true);
+      let offset = 44;
+      for (let i = 0; i < chunks.length; i++) {
+        const c = chunks[i];
+        for (let j = 0; j < c.length; j++, offset += 2) {
+          view.setInt16(offset, c[j], true);
+        }
+      }
+      return new Blob([buffer], { type: "audio/wav" });
+    }
+
 
     function showBanner(msg, isError) {
       statusBanner.textContent = msg;
@@ -311,31 +345,19 @@
 
       setRecordingUI(true);
 
-      try {
-        const options = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-          ? { mimeType: "audio/webm;codecs=opus" }
-          : (MediaRecorder.isTypeSupported("audio/webm") ? { mimeType: "audio/webm" } : {});
-        mediaRecorder = new MediaRecorder(mediaStream, options);
-        mediaRecorder.ondataavailable = function(e) {
-          if (e.data && e.data.size > 0) {
-            recordedChunks.push(e.data);
-          }
-        };
-        mediaRecorder.start(500);
-
-        chunkTimer = setInterval(async function() {
-          if (!isRecording || geminiLiveReceived || recordedChunks.length === 0) return;
-          const snapshot = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
-          recordedChunks = [];
-          await transcribeBlob(snapshot, "chunk.webm");
-        }, 4000);
-      } catch (e) {
-        console.warn("MediaRecorder notice:", e);
-      }
+      pcmBufferChunks = [];
+      chunkTimer = setInterval(async function() {
+        if (!isRecording || geminiLiveReceived || pcmBufferChunks.length === 0) return;
+        const batch = pcmBufferChunks;
+        pcmBufferChunks = [];
+        const wavBlob = encodeWavBlob(batch, currentSampleRate);
+        await transcribeBlob(wavBlob, "chunk.wav");
+      }, 3500);
 
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         audioContext = new AudioCtx({ sampleRate: 16000 });
+        currentSampleRate = audioContext.sampleRate || 16000;
         const source = audioContext.createMediaStreamSource(mediaStream);
         processor = audioContext.createScriptProcessor(4096, 1, 1);
 
@@ -366,6 +388,7 @@
             sum += s * s;
             pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
           }
+          pcmBufferChunks.push(pcm16);
           const rms = Math.sqrt(sum / input.length);
           const pct = Math.min(100, Math.round(rms * 500));
           volumeBar.style.width = pct + "%";
@@ -394,17 +417,10 @@
       }
 
       let finalBlob = null;
-      if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        await new Promise(function(resolve) {
-          mediaRecorder.onstop = function() {
-            if (recordedChunks.length > 0) {
-              finalBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
-              recordedChunks = [];
-            }
-            resolve();
-          };
-          mediaRecorder.stop();
-        });
+      if (pcmBufferChunks.length > 0) {
+        const batch = pcmBufferChunks;
+        pcmBufferChunks = [];
+        finalBlob = encodeWavBlob(batch, currentSampleRate);
       }
 
       if (processor) {
@@ -430,7 +446,7 @@
       }
 
       if (finalBlob && !geminiLiveReceived) {
-        await transcribeBlob(finalBlob, "final.webm");
+        await transcribeBlob(finalBlob, "final.wav");
       }
 
       if (autoSaveToggle.checked && transcriptBox.value.trim()) {
