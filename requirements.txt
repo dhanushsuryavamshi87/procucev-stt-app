@@ -7,3 +7,4 @@ google-genai>=1.0.0
 websockets>=14.1
 python-multipart
 SpeechRecognition
+imageio-ffmpeg

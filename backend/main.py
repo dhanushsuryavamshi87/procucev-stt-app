@@ -5,6 +5,7 @@ import json
 import asyncio
 import tempfile
 import subprocess
+import imageio_ffmpeg
 from typing import List, Optional
 from datetime import datetime
 
@@ -75,7 +76,7 @@ def transcribe_with_sr(audio_bytes: bytes, language_mix: str) -> str:
     wav_path = src_path + ".wav"
     try:
         subprocess.run(
-            ["ffmpeg", "-y", "-i", src_path, "-ar", "16000", "-ac", "1", wav_path],
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", src_path, "-ar", "16000", "-ac", "1", wav_path],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=True,
