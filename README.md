@@ -17,3 +17,17 @@ A full-stack real-time **Hindi + English (Hinglish)** Speech-to-Text web applica
 1. Install dependencies: `pip install -r requirements.txt`
 2. Run the server: `uvicorn main:app --app-dir backend --reload --port 8000`
 3. Open `[http://127.0.0.1:8000](http://127.0.0.1:8000)` in your browser.
+
+
+
+
+## API Reference
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `WS` | `/ws/transcribe` | Real-time 16kHz PCM/WAV multilingual audio streaming & transcription |
+| `POST` | `/api/transcribe-file` | Upload `.wav`, `.mp3`, or `.webm` audio for transcription |
+| `GET` | `/api/transcriptions` | Retrieve all saved transcription sessions |
+| `POST` | `/api/transcriptions` | Save a new transcription session to the database |
+| `PUT` | `/api/transcriptions/{id}` | Update title or transcript text for an existing session |
+| `DELETE` | `/api/transcriptions/{id}` | Delete a transcription record by ID |
