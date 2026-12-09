@@ -31,3 +31,13 @@ A full-stack real-time **Hindi + English (Hinglish)** Speech-to-Text web applica
 | `POST` | `/api/transcriptions` | Save a new transcription session to the database |
 | `PUT` | `/api/transcriptions/{id}` | Update title or transcript text for an existing session |
 | `DELETE` | `/api/transcriptions/{id}` | Delete a transcription record by ID |
+
+
+
+
+## Local Setup & Verification
+
+1. **Install dependencies:** `pip install -r requirements.txt`
+2. **Configure environment (optional):** `cp .env.example .env`
+3. **Start the server:** `uvicorn main:app --app-dir backend --reload --port 8000`
+4. **Verify API docs:** Open `http://localhost:8000/docs`
