@@ -23,7 +23,7 @@ load_dotenv()
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Procucev Multilingual Speech-to-Text API")
+app = FastAPI(title="Procucev Multilingual Speech-to-Text API   version 2.0")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 HAS_VALID_GEMINI_KEY = GEMINI_API_KEY.startswith("AIza")
